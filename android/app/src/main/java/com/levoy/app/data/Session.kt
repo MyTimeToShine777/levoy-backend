@@ -128,6 +128,11 @@ class Session(context: Context) {
         get() = p.getLong("last_synced", 0L)
         set(v) = p.edit().putLong("last_synced", v).apply()
 
+    /** When the app last re-checked the whole call log by itself (the same check as the "Check last 30 days" button). */
+    var lastFullCheckAt: Long
+        get() = p.getLong("last_full_check", 0L)
+        set(v) = p.edit().putLong("last_full_check", v).apply()
+
     /** The Android 13+ notification permission is asked for once, after the first sign-in. */
     var notificationsAsked: Boolean
         get() = p.getBoolean("notifications_asked", false)
@@ -138,7 +143,7 @@ class Session(context: Context) {
         // folder: the app also signs out by itself when a sign-in ends, and losing the folder then silently stopped recordings uploading.
         // They are only dropped if a DIFFERENT person signs in next (see forgetRecordingSettingsOfAnotherPerson).
         p.edit().putInt("recording_owner", user?.id ?: p.getInt("recording_owner", 0))
-            .remove("token").remove("refresh_token").remove("user").remove("last_synced").remove("quick_call").remove("pending_sim").remove("lead_keys").remove("scanned_lead_keys").remove("lead_names").apply()
+            .remove("token").remove("refresh_token").remove("user").remove("last_synced").remove("last_full_check").remove("quick_call").remove("pending_sim").remove("lead_keys").remove("scanned_lead_keys").remove("lead_names").apply()
     }
 
     /** Call after a sign-in: if this is not the person who set the recording switch and folder, those settings are cleared. */

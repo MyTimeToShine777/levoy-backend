@@ -30,6 +30,8 @@ object CallSync {
     private const val KEEP_DAYS = 3L
     /** How far before our sync position each sync looks again. Longer than any single call. */
     private const val OVERLAP_MS = 3 * 60 * 60 * 1000L
+    /** How often the app re-checks the whole last 30 days by itself, so nobody has to press "Check last 30 days". */
+    private const val FULL_CHECK_EVERY_MS = 60 * 60 * 1000L
 
     /** `endedSession` is set when the server said the sign-in is over (expired, or the company was suspended): retrying cannot help. */
     sealed interface Result { data class Done(val uploaded: Int) : Result; data class Failed(val message: String, val endedSession: ApiException? = null) : Result; object NotReady : Result }
@@ -121,6 +123,15 @@ object CallSync {
             }
             if (calls.isEmpty() && after > session.lastSyncedAt) session.lastSyncedAt = after
             session.scannedLeadKeys = leadNumbers          // only now: if the upload failed above, the look-back is tried again next time
+            // Once an hour, do what the "Check last 30 days" button does: upload any call to a lead that the server is still missing
+            // (for example one an earlier version lost, or one the phone wrote late). The server ignores calls it already has.
+            // If this fails, the time is not saved, so the next sync tries again.
+            if (leadNumbers.isNotEmpty() && System.currentTimeMillis() - session.lastFullCheckAt >= FULL_CHECK_EVERY_MS) {
+                val checkStart = System.currentTimeMillis()
+                uploaded += CallLogReader.read(context, checkStart - FIRST_SYNC_DAYS * 86_400_000L, only = leadNumbers)
+                    .chunked(400).sumOf { api.uploadCalls(it.map { c -> c.toEvent() }).received }
+                session.lastFullCheckAt = checkStart
+            }
             if (uploaded > 0) uploads.tryEmit(uploaded)
             runCatching { PhoneRecordings.importFor(context, session, leadNumbers) }      // the phone's own recorder (both voices)
             uploadRecordings(context, session, api)
