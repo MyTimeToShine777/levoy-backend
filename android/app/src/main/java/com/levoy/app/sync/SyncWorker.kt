@@ -18,6 +18,7 @@ import com.levoy.app.calls.CallRecorder
 import com.levoy.app.data.Api
 import com.levoy.app.data.ApiException
 import com.levoy.app.data.Session
+import com.levoy.app.data.phoneKeyOf
 import kotlinx.coroutines.Dispatchers
 import kotlinx.coroutines.sync.withLock
 import kotlinx.coroutines.withContext
@@ -27,6 +28,8 @@ import java.util.concurrent.TimeUnit
 object CallSync {
     private const val FIRST_SYNC_DAYS = 30L
     private const val KEEP_DAYS = 3L
+    /** How far before our sync position each sync looks again. Longer than any single call. */
+    private const val OVERLAP_MS = 3 * 60 * 60 * 1000L
 
     /** `endedSession` is set when the server said the sign-in is over (expired, or the company was suspended): retrying cannot help. */
     sealed interface Result { data class Done(val uploaded: Int) : Result; data class Failed(val message: String, val endedSession: ApiException? = null) : Result; object NotReady : Result }
@@ -98,12 +101,18 @@ object CallSync {
                 val newestMs = newest?.let { runCatching { java.time.Instant.parse(it).toEpochMilli() }.getOrNull() } ?: 0L
                 after = maxOf(newestMs, System.currentTimeMillis() - FIRST_SYNC_DAYS * 86_400_000L)
             }
-            val newCalls = if (leadNumbers.isEmpty()) emptyList() else CallLogReader.read(context, after, only = leadNumbers)
+            // Android writes a call into the call log when the call ENDS, but stamps it with when the call STARTED. So while a long
+            // call is going on, a missed call that comes in (stamped later) can be uploaded first and move our position past the
+            // long call, which would then never be read. To catch that, look back a few hours before our position and upload only
+            // the calls the server does not have yet.
+            val readFrom = if (firstSync) after else maxOf(0L, after - OVERLAP_MS)
+            val readCalls = if (leadNumbers.isEmpty()) emptyList() else CallLogReader.read(context, readFrom, only = leadNumbers)
+            val newCalls = withoutCallsTheServerHas(api, session, readCalls, after, readFrom)
             // A number that has just become one of this person's leads: calls to it were skipped before (it was not a lead then),
             // so look back for them now. The server ignores any call it already has.
             val newLeads = if (firstSync) emptySet() else leadNumbers - session.scannedLeadKeys
             val earlierCalls = if (newLeads.isEmpty()) emptyList()
-                else CallLogReader.read(context, System.currentTimeMillis() - FIRST_SYNC_DAYS * 86_400_000L, only = newLeads).filter { it.date <= after }
+                else CallLogReader.read(context, System.currentTimeMillis() - FIRST_SYNC_DAYS * 86_400_000L, only = newLeads).filter { it.date <= readFrom }
             val calls = earlierCalls + newCalls
             var uploaded = 0
             for (chunk in calls.chunked(400)) {
@@ -122,6 +131,18 @@ object CallSync {
         } catch (e: Exception) {
             Result.Failed(e.message ?: "Sync failed")
         }
+    }
+
+    /**
+     * Of the calls just read, drops the ones dated at or before our sync position ([after]) that the server already has (same number,
+     * started within a few seconds of each other). Calls newer than the position are always kept. If the server cannot be asked,
+     * this throws, the sync is retried later, and the position does not move, so nothing is lost.
+     */
+    private suspend fun withoutCallsTheServerHas(api: Api, session: Session, calls: List<DeviceCall>, after: Long, readFrom: Long): List<DeviceCall> {
+        if (calls.none { it.date <= after }) return calls
+        val stored = api.history(mapOf("user_id" to session.user?.id, "date_from" to java.time.Instant.ofEpochMilli(readFrom).toString(), "limit" to 500)).rows
+            .mapNotNull { r -> runCatching { java.time.Instant.parse(r.timestamp).toEpochMilli() }.getOrNull()?.let { at -> r.phone_key to at } }
+        return calls.filter { c -> c.date > after || stored.none { (key, at) -> key == phoneKeyOf(c.number) && kotlin.math.abs(at - c.date) <= 5_000L } }
     }
 
     /**
