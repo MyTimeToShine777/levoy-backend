@@ -129,6 +129,11 @@ class LeadService {
     if (query.assigned === 'unassigned') where += ' AND l.assigned_to IS NULL';
     else if (query.assigned === 'assigned') where += ' AND l.assigned_to IS NOT NULL';
     else if (query.assigned === 'mine') { where += ` AND l.assigned_to = $${idx}`; params.push(parseInt(ctx.userId)); idx++; }
+    // working = leads this person owns OR shares with others as a collaborator (the phone app uses it to know which calls to keep)
+    else if (query.assigned === 'working') {
+      where += ` AND (l.assigned_to = $${idx} OR EXISTS (SELECT 1 FROM lead_assignees wla WHERE wla.lead_id = l.id AND wla.user_id = $${idx} AND wla.role IN ('owner', 'collaborator')))`;
+      params.push(parseInt(ctx.userId)); idx++;
+    }
     else if (/^\d+$/.test(String(query.assigned || ''))) { where += ` AND l.assigned_to = $${idx}`; params.push(parseInt(query.assigned)); idx++; }
     if (query.import_batch_id) { where += ` AND l.import_batch_id = $${idx}`; params.push(parseInt(query.import_batch_id)); idx++; }
     if (query.segment) { where += ` AND l.segment = $${idx}`; params.push(query.segment); idx++; }

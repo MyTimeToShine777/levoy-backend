@@ -35,11 +35,15 @@ function simOf(e) {
 const leadOnly = () => !['0', 'false', 'off', 'no'].includes(String(process.env.CALLS_LEAD_ONLY || 'true').trim().toLowerCase());
 
 // Last-10-digit keys of the leads assigned to this user.
+// A lead can have an owner plus collaborators ("Assigned to 2"). Both are working the lead, so both get their calls kept.
+// Watchers only follow a lead, so they do not.
 async function assignedLeadKeys(userId) {
   const r = await q(
     `SELECT DISTINCT right(regexp_replace(phone, '\\D', '', 'g'), 10) AS k
        FROM leads
-      WHERE assigned_to = $1 AND deleted_at IS NULL AND merged_into_lead_id IS NULL AND phone IS NOT NULL`,
+      WHERE (assigned_to = $1
+             OR EXISTS (SELECT 1 FROM lead_assignees la WHERE la.lead_id = leads.id AND la.user_id = $1 AND la.role IN ('owner', 'collaborator')))
+        AND deleted_at IS NULL AND merged_into_lead_id IS NULL AND phone IS NOT NULL`,
     [parseInt(userId)]);
   return new Set(r.rows.map(x => x.k).filter(Boolean));
 }
